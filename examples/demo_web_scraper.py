@@ -13,7 +13,7 @@ console = Console()
 async def main():
      
     scraper = RecipeScraper()
-    ingredients = ["chicken", "rice", "broccoli"]
+    ingredients = ["chicken", "rice"]
     recipe_data = await scraper.search_recipes_web(ingredients)
     console.print(recipe_data)
 
