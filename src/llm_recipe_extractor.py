@@ -13,6 +13,10 @@ from rich.console import Console
 from mistralai import Mistral
 
 from src.conf import MISTRAL_API_KEY
+from src.models import NormalizedRecipe
+
+from prompts.search_prompts import RECIPE_EXTRACTION_PROMPT
+
 
 # from src.conf import MODEL_NAME, llm_model
 # Configure Mistral via OpenAI-compatible API
@@ -58,6 +62,15 @@ Please extract the recipe information and return it in the specified JSON format
 Focus on finding the actual recipe content - ignore navigation menus, advertisements, comments, and other non-recipe content.
 
 """
+# # JSON schema for structured output
+# NormalizedRecipe_json_schema = {
+#     "type": "json_schema",
+#     "json_schema": {
+#         "name": "recipe_extraction",
+#         "strict": True,
+#         "schema": NormalizedRecipe.model_json_schema()
+#     }
+# }
 
 
 async def extract_recipe_with_llm(html: str, url: str) -> Optional[Dict[str, Any]]:
