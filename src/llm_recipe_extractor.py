@@ -8,6 +8,7 @@ by leveraging LLM intelligence to parse raw HTML content directly.
 import json
 from typing import Dict, Any, Optional, List
 from bs4 import BeautifulSoup
+from pydantic import BaseModel, Field
 from rich.console import Console
 from mistralai import Mistral
 
@@ -25,6 +26,42 @@ client = Mistral(api_key=MISTRAL_API_KEY)
 console = Console()
 
 
+class NormalizedRecipe(BaseModel):
+    title: str
+    description: str
+    ingredients: list[str]
+    instructions: list[str]
+    images: list[str]
+
+
+# JSON schema for structured output
+NormalizedRecipe_json_schema = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "recipe_extraction",
+        "strict": True,
+        "schema": NormalizedRecipe.model_json_schema()
+    }
+}
+
+
+RECIPE_EXTRACTION_PROMPT = """You are a recipe extraction expert. Your task is to analyze text content from a recipe webpage and extract the key recipe information.
+
+Extract the following information:
+- **title**: The recipe name/title
+- **description**: A brief summary or description of the dish (1-3 sentences)
+- **ingredients**: A list of all ingredients with their quantities (each item should be a complete ingredient line like "2 cups flour" or "1 tsp salt")
+- **instructions**: Step-by-step cooking instructions (each step should be a separate item in the list)
+- **images**: URLs of recipe images if you can find them in the text (often appear as full URLs), otherwise leave empty
+
+Here is the text content extracted from the recipe page:
+
+{html_content}
+
+Please extract the recipe information and return it in the specified JSON format. If any field is not found, use an empty string for text fields or an empty list for array fields.
+Focus on finding the actual recipe content - ignore navigation menus, advertisements, comments, and other non-recipe content.
+
+"""
 # # JSON schema for structured output
 # NormalizedRecipe_json_schema = {
 #     "type": "json_schema",
