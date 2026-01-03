@@ -3,14 +3,21 @@ import datetime
 import hashlib
 import json
 from pathlib import Path
+import sys
 import httpx
 from typing import List, Dict, Any, Optional
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
+from pydantic import BaseModel
 from rich.console import Console
 import traceback
 
-from src.conf import MODEL_NAME, llm_model
+
+from tavily import TavilyClient
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from src.conf import MODEL_NAME, TAVILY_API_KEY, llm_model
 from src.models import RecipeListCheck_json_schema, RecipeSearchResult, RecipeListCheck, NormalizedRecipe
 from src.llm_recipe_extractor import extract_recipe_with_llm
 from prompts.search_prompts import is_list_page_prompt
@@ -18,6 +25,7 @@ from src.vector_db import RecipeVectorDB
 
 console = Console()
 
+tavily = TavilyClient(api_key=TAVILY_API_KEY)    
 
 class RecipeScraper:
     """
@@ -213,8 +221,9 @@ class RecipeScraper:
                 console.print(f"[yellow]Warning: Failed to extract recipe from {url}[/yellow]")
                 return None
             
-            # Extract images from HTML
-            recipe_data['images'] = self.extract_images(html, url)
+            # Extract images from HTML (LLM can't extract these from text)
+            images = self.extract_images(html, url)
+            recipe_data['images'] = images if images else []
             
             # Create normalized_recipe structure for vector ingestion
             recipe_data['normalized_recipe'] = {
@@ -314,6 +323,7 @@ class RecipeScraper:
                 description=recipe_data.get('description', ''),
                 ingredients=recipe_data.get('ingredients', []),
                 instructions=recipe_data.get('instructions', []),
+                images=recipe_data.get('images', []),
                 source_url=recipe_data.get('url', ''),
                 author=recipe_data.get('author', ''),
                 prep_time=recipe_data.get('prep_time'),
@@ -380,3 +390,47 @@ class RecipeScraper:
         except Exception as e:
             print(f"Error downloading image {image_url}: {e}")
             return None
+
+
+#%% Using tavily
+
+class Tavily_search_result(BaseModel):
+    title: str
+    url: str
+    content: str
+    html: Optional[str] = None
+
+def tavily_scrape_web_recipes(
+    description: str,
+    ingredients: Optional[str] = None,
+    max_results: int = 3
+) -> List[Tavily_search_result]:
+    """
+    Use Tavily API to scrape new recipes from the web and add them to the vector database.
+    
+    Args:
+        description: Description of the recipe to search for
+        ingredients: Comma-separated list of ingredients
+        max_results: Maximum number of recipes to scrape (default: 3)
+    Returns:
+        List of newly scraped recipes
+    """
+    query = description
+    if ingredients:
+        query += " with " + ingredients
+    
+    response = tavily.search(query=query, number=max_results, include_raw_content=True)
+    recipes = []
+    for item in response.get("results", []):
+        r = {
+            "title": item.get("title"),
+            "url": item.get("url"),
+            "content": item.get("content"),
+            "html": item.get("raw_content")
+        }
+        recipes.append(r)
+    return recipes
+
+
+if __name__ == "__main__":
+    tavily_scrape_web_recipes("High cuisine chicken recipe with spicy flavors", None, 3)

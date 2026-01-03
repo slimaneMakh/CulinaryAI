@@ -31,7 +31,6 @@ class NormalizedRecipe(BaseModel):
     description: str
     ingredients: list[str]
     instructions: list[str]
-    images: list[str]
 
 
 # JSON schema for structured output
@@ -52,7 +51,6 @@ Extract the following information:
 - **description**: A brief summary or description of the dish (1-3 sentences)
 - **ingredients**: A list of all ingredients with their quantities (each item should be a complete ingredient line like "2 cups flour" or "1 tsp salt")
 - **instructions**: Step-by-step cooking instructions (each step should be a separate item in the list)
-- **images**: URLs of recipe images if you can find them in the text (often appear as full URLs), otherwise leave empty
 
 Here is the text content extracted from the recipe page:
 

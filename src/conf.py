@@ -13,6 +13,8 @@ MODEL_NAME = os.getenv("LLM_MODEL_NAME")
 
 MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY")
 
+
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 # print(f"Using LLM Model: {MODEL_NAME} at {BASE_URL}")
 
 # timeout = 30
