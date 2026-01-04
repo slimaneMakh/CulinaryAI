@@ -9,10 +9,13 @@ The Cookbook Agent does NOT create new recipes - it only retrieves existing ones
 """
 
 import asyncio
+import json
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 
 from rich.console import Console
 
+from src.models import Task
 from src.services.vector_db import RecipeVectorDB
 from src.tavily_recipe_search import TavilyRecipeSearcher
 
@@ -44,16 +47,6 @@ class CookbookAgent:
             storage_dir=storage_dir,
             vector_db_path=vector_db_path,
         )
-        self._loop = None
-
-    def _get_loop(self):
-        """Get or create an event loop for async operations."""
-        try:
-            return asyncio.get_running_loop()
-        except RuntimeError:
-            if self._loop is None or self._loop.is_closed():
-                self._loop = asyncio.new_event_loop()
-            return self._loop
 
     def search_database(
         self,
@@ -79,34 +72,48 @@ class CookbookAgent:
         self,
         query: str,
         max_results: int = 3,
-    ) -> List[Dict[str, Any]]:
+    ) -> Dict[str, Any]:
         """
-        Search the web for new recipes and store them.
+        Submits a web search task to the queue.
 
         Args:
             query: Search query
-            max_results: Maximum number of recipes to fetch
+            max_results: Maximum number of recipes to fetch (passed to worker)
 
         Returns:
-            List of newly fetched recipes
+            A dictionary with the status and task_id
         """
-        console.print(f"[blue]🌐 Searching web for:[/blue] {query}")
+        console.print(f"[blue]🌐 Queuing web search for:[/blue] {query}")
 
-        loop = self._get_loop()
-        try:
-            recipes = loop.run_until_complete(
-                self.searcher.search_and_store(query, max_results=max_results)
-            )
-        except RuntimeError:
-            # If we're already in an async context
-            import nest_asyncio
-            nest_asyncio.apply()
-            recipes = loop.run_until_complete(
-                self.searcher.search_and_store(query, max_results=max_results)
-            )
+        task = Task(query=query)
+        task_path = Path("task_queue") / "pending" / f"{task.task_id}.json"
+        
+        with open(task_path, "w") as f:
+            f.write(task.model_dump_json(indent=4))
+        
+        console.print(f"[green]Task {task.task_id} queued.[/green]")
+        return {"status": "pending", "task_id": task.task_id}
 
-        console.print(f"[green]Found and stored {len(recipes)} new recipes[/green]")
-        return recipes
+    def get_task_status(self, task_id: str) -> Optional[Task]:
+        """
+        Checks the status of a background task.
+        
+        Searches through all task directories to find the task file.
+
+        Args:
+            task_id: The ID of the task to check.
+
+        Returns:
+            The Task object if found, otherwise None.
+        """
+        for status_dir in ["pending", "processing", "completed", "failed"]:
+            task_path = Path("task_queue") / status_dir / f"{task_id}.json"
+            if task_path.exists():
+                with open(task_path, "r") as f:
+                    data = json.load(f)
+                    return Task(**data)
+        return None
+
 
     def search(
         self,
@@ -114,22 +121,22 @@ class CookbookAgent:
         include_web: bool = True,
         n_database: int = 3,
         n_web: int = 2,
-    ) -> Dict[str, List[Dict[str, Any]]]:
+    ) -> Dict[str, Any]:
         """
-        Search both database and web for recipes.
+        Search database and optionally queue a web search.
 
         Args:
             query: Search query
-            include_web: Whether to also search the web
+            include_web: Whether to also queue a web search
             n_database: Number of database results
-            n_web: Number of web results to fetch
+            n_web: Number of web results to fetch in the background
 
         Returns:
-            Dict with 'database' and 'web' recipe lists
+            Dict with 'database' results and 'web' task info.
         """
-        results = {
+        results: Dict[str, Any] = {
             "database": self.search_database(query, n_results=n_database),
-            "web": [],
+            "web": None,
         }
 
         if include_web:
@@ -220,12 +227,6 @@ class CookbookAgent:
             output += "\n"
 
         return output
-
-    def close(self):
-        """Clean up resources."""
-        if self._loop and not self._loop.is_closed():
-            self._loop.run_until_complete(self.searcher.close())
-            self._loop.close()
 
 
 # Convenience function

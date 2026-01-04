@@ -271,12 +271,18 @@ class TavilyRecipeSearcher:
                 break
 
             url = result["url"]
+            canonical_url = self.vector_db._canonicalize_url(url)
             title = result["title"]
             snippet = result["snippet"]
 
             # Skip list pages
             if self._is_recipe_list_page(title, snippet):
                 console.print(f"[yellow]Skipping list page: {title}[/yellow]")
+                continue
+
+            # Skip if we already have this URL canonically stored
+            if self.vector_db._find_existing_ids_by_url(canonical_url):
+                console.print(f"[yellow]Skipping existing URL: {canonical_url}[/yellow]")
                 continue
 
             # Fetch and extract
@@ -286,6 +292,9 @@ class TavilyRecipeSearcher:
                 continue
 
             recipe_id = self._generate_id(url)
+
+            # Normalize URL before storage so cross-site duplicates can dedup by content.
+            recipe_data["url"] = canonical_url
 
             # Download images if requested
             local_images = []
@@ -312,7 +321,18 @@ class TavilyRecipeSearcher:
 
         return processed_recipes
 
-    def search_existing(
+    def search_and_store_sync(
+        self,
+        query: str,
+        max_results: int = 5,
+        download_images: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """
+        Synchronous wrapper for search_and_store.
+        """
+        return asyncio.run(self.search_and_store(query, max_results, download_images))
+
+    async def search_existing(
         self, query: str, n_results: int = 5
     ) -> List[Dict[str, Any]]:
         """
@@ -369,6 +389,10 @@ class TavilyRecipeSearcher:
     async def close(self):
         """Close the HTTP client."""
         await self.client.aclose()
+
+    def close_sync(self):
+        """Synchronous wrapper for close."""
+        asyncio.run(self.close())
 
 
 # Convenience function for quick searches

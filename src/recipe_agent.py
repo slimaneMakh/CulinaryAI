@@ -8,7 +8,7 @@ This module provides a unified interface to the multi-agent recipe system:
 For most use cases, use the TopChefAgent directly for the full experience.
 """
 
-from typing import Optional
+from typing import Optional, Dict, Any
 
 from rich.console import Console
 
@@ -43,7 +43,7 @@ class RecipeSystem:
         # Initialize the Top Chef Agent with the cookbook
         self.chef = TopChefAgent(cookbook=self.cookbook, model_name=model_name)
 
-    def chat(self, message: str) -> str:
+    def chat(self, message: str) -> Dict[str, Any]:
         """
         Chat with the Top Chef.
 
@@ -51,9 +51,33 @@ class RecipeSystem:
             message: User's message
 
         Returns:
-            Chef's response
+            A dictionary containing the chef's text response and an optional task_id
+            for background web searches.
         """
         return self.chef.chat(message)
+
+    def get_task_results(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Check the status of a web search task and get results if completed.
+
+        Args:
+            task_id: The ID of the task.
+
+        Returns:
+            A dictionary with task status and results, or None if task not found.
+        """
+        task = self.cookbook.get_task_status(task_id)
+        if not task:
+            return None
+
+        results = {"status": task.status, "recipes": []}
+        if task.status == "completed" and task.result:
+            for recipe_id in task.result:
+                recipe = self.cookbook.get_recipe_details(recipe_id)
+                if recipe:
+                    results["recipes"].append(recipe)
+        return results
+
 
     def search_recipes(self, query: str, include_web: bool = True):
         """

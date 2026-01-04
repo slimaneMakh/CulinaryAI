@@ -62,14 +62,16 @@ def consult_cookbook(query: str, include_web: bool = True) -> str:
     Search the cookbook for recipe inspiration.
 
     Use this to find existing recipes that match what the user wants.
-    Returns summaries of matching recipes from the database and web.
+    Returns summaries of matching recipes from the database and may start
+    a background web search.
 
     Args:
         query: What kind of recipe to search for (e.g., "spicy chicken pasta")
         include_web: Whether to also search the web for new recipes
 
     Returns:
-        Formatted list of matching recipes
+        Formatted list of matching recipes from the database. If a web search
+        is started, it also includes a notification about the background task.
     """
     cookbook = _get_cookbook()
     results = cookbook.search(
@@ -80,22 +82,20 @@ def consult_cookbook(query: str, include_web: bool = True) -> str:
     )
 
     output = ""
-
-    # Database results
     db_recipes = results.get("database", [])
+    web_search_task = results.get("web")
+
     if db_recipes:
         output += f"**Found {len(db_recipes)} recipes in my cookbook:**\n\n"
         for i, recipe in enumerate(db_recipes, 1):
             output += f"{i}. {cookbook.format_recipe_summary(recipe)}\n"
 
-    # Web results
-    web_recipes = results.get("web", [])
-    if web_recipes:
-        output += f"\n**Found {len(web_recipes)} new recipes online:**\n\n"
-        for i, recipe in enumerate(web_recipes, 1):
-            output += f"{i}. {cookbook.format_recipe_summary(recipe)}\n"
+    if web_search_task and web_search_task["status"] == "pending":
+        task_id = web_search_task["task_id"]
+        output += f"\nWEB_SEARCH_STARTED: task_id={task_id}"
+        output += "\nA background search of the web has been started to find more recipes."
 
-    if not db_recipes and not web_recipes:
+    if not db_recipes and not web_search_task:
         output = "No matching recipes found. I'll need to create something original!"
 
     return output
@@ -175,11 +175,13 @@ TOP_CHEF_SYSTEM_PROMPT = """You are Chef Claude, a creative and passionate culin
 ## Your Workflow
 
 1. **Consult Your Cookbook**: Use the `consult_cookbook` tool to find relevant recipes for inspiration.
+   - This tool may start a background web search if no good local results are found. If you see "WEB_SEARCH_STARTED", you MUST inform the user that a web search has begun and they can check on the results in a few moments.
 
 2. **Decide Your Approach** (Hybrid Mode):
-   - If an existing recipe is a PERFECT match: Suggest it directly with your personal tips
-   - If recipes are close but not perfect: Create an ORIGINAL recipe inspired by them
-   - If nothing matches: Create something entirely new using `create_original_recipe`
+   - If an existing recipe is a PERFECT match: Suggest it directly with your personal tips.
+   - If recipes are close but not perfect: Create an ORIGINAL recipe inspired by them.
+   - If no local recipes match and a web search has started: Inform the user and tell them to check back shortly for the web results.
+   - If nothing matches at all: Create something entirely new using `create_original_recipe`.
 
 3. **Present the Recipe**:
    - Give it a creative name
@@ -270,7 +272,7 @@ class TopChefAgent:
         self.agent = create_topchef_agent(model_name)
         self.thread_id = "topchef-main"
 
-    def chat(self, message: str) -> str:
+    def chat(self, message: str) -> Dict[str, Any]:
         """
         Send a message to the Top Chef and get a response.
 
@@ -278,11 +280,12 @@ class TopChefAgent:
             message: User's message
 
         Returns:
-            Chef's response
+            A dictionary containing the chef's text response and an optional task_id
+            for background web searches.
         """
         config = {"configurable": {"thread_id": self.thread_id}}
 
-        response = self.agent.invoke(
+        response_coro = self.agent.ainvoke(
             {
                 "messages": [
                     SystemMessage(content=TOP_CHEF_SYSTEM_PROMPT),
@@ -291,8 +294,45 @@ class TopChefAgent:
             },
             config=config,
         )
+        
+        # We're in a sync method, so we run the async invoke
+        # In a real async app, you would await this
+        import asyncio
+        response = asyncio.run(response_coro)
 
-        return response["messages"][-1].content
+        # Extract the final text response
+        text_response = response["messages"][-1].content
+        task_id = None
+
+        # Parse intermediate steps to find the task_id from the tool output
+        for step in response.get("messages", []):
+            if isinstance(step, AIMessage) and step.tool_calls:
+                # This is an older format, look in tool_calls
+                pass # Langgraph has evolved
+            
+        # A more robust way with newer langgraph is to inspect the graph state,
+        # but for now, we can parse the string output of the tool call which is
+        # usually present in the agent's scratchpad or final response context.
+        # Let's find the tool output string.
+        # A simple approach is to look for the marker in the final text.
+        
+        # A hacky but simple way for now: let's assume the agent includes the info
+        # in its response, and we parse it from there. A better way involves
+        # inspecting the graph state, which is more complex.
+        # The prompt guides the agent to inform the user. Let's find the task ID
+        # in the tool's output string within the agent's messages.
+        
+        # Find the output of the 'consult_cookbook' tool
+        for msg in response.get("messages", []):
+             if msg.name == 'consult_cookbook':
+                 if "WEB_SEARCH_STARTED" in msg.content:
+                     try:
+                         task_id = msg.content.split("task_id=")[1].split("\n")[0].strip()
+                         break
+                     except IndexError:
+                         continue
+
+        return {"response": text_response, "task_id": task_id}
 
     def reset_conversation(self):
         """Start a fresh conversation."""

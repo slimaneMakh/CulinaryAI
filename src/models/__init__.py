@@ -7,6 +7,7 @@ from .recipe import (
     RecipeListCheck,
     RecipeListCheck_json_schema
 )
+from .task import Task, TaskStatus
 
 __all__ = [
     "RecipeBase",
@@ -15,5 +16,7 @@ __all__ = [
     "GeneratedRecipe",
     "RecipeSearchResult",
     "RecipeListCheck",
-    "RecipeListCheck_json_schema"
+    "RecipeListCheck_json_schema",
+    "Task",
+    "TaskStatus",
 ]
