@@ -214,3 +214,6 @@ recipe_storage/
 
 # vector database files
 vector_db/
+
+# task queue
+task_queue/

@@ -5,6 +5,7 @@ import logging
 import os
 import uuid
 from typing import Optional
+from urllib.parse import urlparse
 
 import chromadb
 from sentence_transformers import SentenceTransformer
@@ -17,6 +18,10 @@ logger = logging.getLogger(__name__)
 
 class RecipeVectorDB:
     """Repository for storing and searching recipes in ChromaDB."""
+
+    # Reuse a single embedding model instance across RecipeVectorDB objects to avoid
+    # repeated downloads and memory churn.
+    _shared_embedding_model: Optional[SentenceTransformer] = None
 
     def __init__(
         self,
@@ -32,7 +37,8 @@ class RecipeVectorDB:
             collection_name: Name of the collection
             embedding_model: Sentence transformer model name
         """
-        self._db_path = db_path or VECTOR_DB_PATH
+        # Default to a persistent on-disk path to preserve deduplication across runs.
+        self._db_path = db_path if db_path is not None else (VECTOR_DB_PATH or "./vector_db")
         self._embedding_model_name = embedding_model
         self._embedding_model: Optional[SentenceTransformer] = None
 
@@ -56,7 +62,9 @@ class RecipeVectorDB:
     def embedding_model(self) -> SentenceTransformer:
         """Lazy load the embedding model."""
         if self._embedding_model is None:
-            self._embedding_model = SentenceTransformer(self._embedding_model_name)
+            if RecipeVectorDB._shared_embedding_model is None:
+                RecipeVectorDB._shared_embedding_model = SentenceTransformer(self._embedding_model_name)
+            self._embedding_model = RecipeVectorDB._shared_embedding_model
         return self._embedding_model
 
     def _generate_embedding(self, text: str) -> list[float]:
@@ -74,6 +82,51 @@ class RecipeVectorDB:
         ]
         return " ".join(part.strip() for part in parts if part.strip())
 
+    def _canonicalize_url(self, url: str) -> str:
+        """Normalize URLs so deterministic IDs remain stable across runs."""
+        parsed = urlparse(url.strip())
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path.rstrip("/") or "/").lower()
+        # Collapse http/https and drop query/fragment to avoid duplicate IDs for the same page.
+        scheme = "https"
+        return f"{scheme}://{host}{path}"
+
+    def _resolve_recipe_id(self, recipe: NormalizedRecipe) -> str:
+        """Deterministically derive an ID from the recipe source URL."""
+        if recipe.source_url:
+            canonical_url = self._canonicalize_url(recipe.source_url)
+            return str(uuid.uuid5(uuid.NAMESPACE_URL, canonical_url))
+
+        # Without a URL we cannot guarantee deduplication; raise to let callers decide.
+        raise ValueError("source_url is required to generate a deterministic recipe ID")
+
+    def _find_existing_ids_by_url(self, source_url: str) -> list[str]:
+        """Return existing IDs that match the given source URL (canonicalized)."""
+        canonical_url = self._canonicalize_url(source_url)
+        try:
+            results = self._collection.get(where={"source_url": canonical_url})
+            return results.get("ids", []) or []
+        except Exception:
+            return []
+
+    def _find_near_duplicate_by_embedding(self, embedding: list[float], threshold: float = 0.12) -> Optional[tuple[str, float]]:
+        """Find an existing recipe whose embedding is very close to the candidate.
+
+        Returns (id, distance) when a match is within the threshold.
+        """
+        try:
+            results = self._collection.query(
+                query_embeddings=[embedding],
+                n_results=1,
+            )
+            if results.get("ids") and results["ids"][0]:
+                distance = results["distances"][0][0]
+                if distance <= threshold:
+                    return results["ids"][0][0], distance
+        except Exception:
+            return None
+        return None
+
     def add(self, recipe: NormalizedRecipe) -> Optional[str]:
         """
         Add a recipe to the database.
@@ -88,10 +141,12 @@ class RecipeVectorDB:
             text = self._create_embedding_text(recipe)
             embedding = self._generate_embedding(text)
 
+            canonical_url = self._canonicalize_url(recipe.source_url) if recipe.source_url else ""
+
             metadata = {
                 "title": recipe.title or "",
                 "description": recipe.description or "",
-                "source_url": recipe.source_url or "",
+                "source_url": canonical_url,
                 "author": recipe.author or "",
                 "prep_time": str(recipe.prep_time) if recipe.prep_time else "",
                 "cook_time": str(recipe.cook_time) if recipe.cook_time else "",
@@ -107,10 +162,39 @@ class RecipeVectorDB:
                 "step_images": json.dumps(recipe.step_images) if recipe.step_images else "[]",
             }
 
-            recipe_id = str(uuid.uuid5(
-                uuid.NAMESPACE_DNS,
-                recipe.source_url or recipe.title or str(uuid.uuid4())
-            ))
+            recipe_id = self._resolve_recipe_id(recipe)
+
+            # Embedding-based near-duplicate check (cross-domain dedup)
+            dup = self._find_near_duplicate_by_embedding(embedding)
+            if dup:
+                dup_id, distance = dup
+                self._collection.update(
+                    ids=[dup_id],
+                    documents=[text],
+                    embeddings=[embedding],
+                    metadatas=[metadata],
+                )
+                logger.info(
+                    "Updated recipe by embedding similarity: %s (match distance=%.4f, matched_id=%s)",
+                    recipe.title or recipe_id,
+                    distance,
+                    dup_id,
+                )
+                return dup_id
+
+            existing_ids = self._find_existing_ids_by_url(canonical_url)
+
+            if existing_ids:
+                # Upsert to keep one canonical record per source URL and refresh stale fields/embeddings.
+                target_id = existing_ids[0]
+                self._collection.update(
+                    ids=[target_id],
+                    documents=[text],
+                    embeddings=[embedding],
+                    metadatas=[metadata],
+                )
+                logger.info(f"Updated recipe: {recipe.title or recipe_id}")
+                return target_id
 
             self._collection.add(
                 documents=[text],
@@ -119,11 +203,11 @@ class RecipeVectorDB:
                 ids=[recipe_id],
             )
 
-            logger.info(f"Added recipe: {recipe.title}")
+            logger.info(f"Added recipe: {recipe.title or recipe_id}")
             return recipe_id
 
         except Exception as e:
-            logger.error(f"Failed to add recipe: {e}")
+            logger.error(f"Failed to add recipe '{recipe.title}': {e}")
             return None
 
     def search(self, query: str, n_results: int = 5) -> list[dict]:

@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional
+from typing import List, Optional, TypedDict, Dict
 from pydantic import BaseModel, Field
 import uuid
 
@@ -27,3 +27,15 @@ class Task(BaseModel):
     completed_at: Optional[datetime] = None
     result: Optional[List[str]] = None  # List of recipe IDs
     error: Optional[str] = None
+
+
+class CookbookState(TypedDict):
+    """
+    Represents the state of the Cookbook graph.
+    """
+    query: str
+    db_results: List[Dict]
+    web_search_decision: Dict
+    web_results: List[Dict]
+    final_formatted_results: str
+    is_synchronous: bool
